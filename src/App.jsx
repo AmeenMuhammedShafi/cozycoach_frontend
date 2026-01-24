@@ -1,11 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, MapPin, ArrowRightLeft, Train, Star, Clock, Info, CheckCircle2 } from 'lucide-react';
+import { 
+  Search, MapPin, ArrowRightLeft, History, Trophy, 
+  Clock, Star, CheckCircle2, X, HelpCircle, AlertTriangle 
+} from 'lucide-react';
 
 const API_BASE = "https://cozycoach-backend-xs4b.onrender.com";
 
 export default function App() {
+  // --- UI & NAVIGATION STATES ---
   const [showSplash, setShowSplash] = useState(true);
-  const [currentPage, setCurrentPage] = useState('search');
+  const [currentPage, setCurrentPage] = useState('search'); // 'search' | 'results'
+  const [loading, setLoading] = useState(false);
+  const [isModalVisible, setIsModalVisible] = useState(false);
+
+  // --- USER & SESSION STATES ---
+  const [deviceId, setDeviceId] = useState(null);
+  const [userStats, setUserStats] = useState({ xp: 0, streak: 0, tickets: 0, isWinner: false, prizeClaimed: false });
+  const [searchHistory, setSearchHistory] = useState([]);
+  const [timeLeft, setTimeLeft] = useState("");
+
+  // --- SEARCH & TRAIN STATES ---
   const [fromSearch, setFromSearch] = useState('');
   const [toSearch, setToSearch] = useState('');
   const [suggestions, setSuggestions] = useState([]);
@@ -14,42 +28,49 @@ export default function App() {
   const [toStation, setToStation] = useState(null);
   const [trainResults, setTrainResults] = useState([]);
   const [selectedTrain, setSelectedTrain] = useState(null);
-  const [crowdData, setCrowdData] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [isModalVisible, setIsModalVisible] = useState(false);
-  const [boardedPosition, setBoardedPosition] = useState('');
 
-  // --- SPLASH LOGIC ---
+  // --- QUIZ STATES ---
+  const [activeQuiz, setActiveQuiz] = useState(null);
+  const [quizStatus, setQuizStatus] = useState(null); // 'correct' | 'wrong' | null
+
+  // 1. INITIALIZATION
   useEffect(() => {
-    const timer = setTimeout(() => setShowSplash(false), 2500);
-    return () => clearTimeout(timer);
+    let id = localStorage.getItem('cozy_id') || crypto.randomUUID();
+    localStorage.setItem('cozy_id', id);
+    setDeviceId(id);
+
+    const savedHistory = JSON.parse(localStorage.getItem('cozy_history') || '[]');
+    setSearchHistory(savedHistory);
+
+    // Initial User Sync
+    fetch(`${API_BASE}/auth/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: id })
+    })
+    .then(res => res.json())
+    .then(data => { if (data.user) setUserStats(data.user); });
+
+    // Weekly Countdown
+    const updateTimer = () => {
+      const now = new Date();
+      const nextSun = new Date();
+      nextSun.setDate(now.getDate() + (7 - now.getDay()) % 7 || 7);
+      nextSun.setHours(24, 0, 0, 0);
+      const diff = nextSun - now;
+      const d = Math.floor(diff / (1000 * 60 * 60 * 24));
+      const h = Math.floor((diff / (1000 * 60 * 60)) % 24);
+      setTimeLeft(`${d}d ${h}h`);
+    };
+    updateTimer();
+    setTimeout(() => setShowSplash(false), 2000);
   }, []);
 
-  // --- AUTO-REFRESH LOGIC ---
-  useEffect(() => {
-    let interval;
-    if (currentPage === 'results' && selectedTrain) {
-      interval = setInterval(() => {
-        refreshCrowdData(selectedTrain.trainNumber);
-      }, 30000);
-    }
-    return () => clearInterval(interval);
-  }, [currentPage, selectedTrain]);
-
-  const getTimeAgo = (dateString) => {
-    if (!dateString) return "Just now";
-    const now = new Date();
-    const updated = new Date(dateString);
-    const diffInMins = Math.floor((now - updated) / 60000);
-    if (diffInMins < 1) return "Just now";
-    if (diffInMins >= 60) return `${Math.floor(diffInMins / 60)}h ago`;
-    return `${diffInMins}m ago`;
-  };
-
+  // 2. SEARCH & SUGGESTIONS
   const handleSuggest = async (text, type) => {
     setActiveInput(type);
-    if (type === 'from') setFromSearch(text); else setToSearch(text);
-    if (text.length < 2) { setSuggestions([]); return; }
+    type === 'from' ? setFromSearch(text) : setToSearch(text);
+    if (text.length < 2) return;
     try {
       const res = await fetch(`${API_BASE}/suggest?q=${text}`);
       const data = await res.json();
@@ -57,268 +78,214 @@ export default function App() {
     } catch (e) { console.error(e); }
   };
 
-  const handleSearchTrains = async () => {
-    if (!fromStation || !toStation) return;
+  const handleSearch = async () => {
+    let f = fromStation || suggestions.find(s => s.name.toLowerCase() === fromSearch.toLowerCase());
+    let t = toStation || suggestions.find(s => s.name.toLowerCase() === toSearch.toLowerCase());
+    if (!f || !t) return alert("Select stations from the list");
+
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/search?from=${fromStation.code}&to=${toStation.code}`);
+      const res = await fetch(`${API_BASE}/search?from=${f.code}&to=${t.code}`);
       const data = await res.json();
-      setTrainResults(data);
+      setTrainResults(data); // Backend now returns 'status' and 'delay'
+      
+      const newHistory = [{from: f, to: t}, ...searchHistory.filter(h => h.from.code !== f.code)].slice(0, 3);
+      setSearchHistory(newHistory);
+      localStorage.setItem('cozy_history', JSON.stringify(newHistory));
     } catch (e) { console.error(e); }
     setLoading(false);
   };
 
-  const refreshCrowdData = async (trainNo) => {
-    try {
-      const cRes = await fetch(`${API_BASE}/crowd/${trainNo}`);
-      const cData = await cRes.json();
-      setCrowdData({
-        currentStation: cData.lastStation || "Departed",
-        updatedAt: cData.updatedAt,
-        levels: [
-          { pos: 'Front', val: cData.crowdLevel?.f || 0.33 },
-          { pos: 'Middle', val: cData.crowdLevel?.m || 0.34 },
-          { pos: 'Rear', val: cData.crowdLevel?.r || 0.33 }
-        ]
-      });
-    } catch (e) { console.error(e); }
-  };
-
-  const handlePositionSelection = async (pos) => {
+  // 3. REPORTING LOGIC
+  const handleReport = async (pos, isVerified) => {
     setLoading(true);
     try {
-      await fetch(`${API_BASE}/report`, {
+      const res = await fetch(`${API_BASE}/report`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          deviceId,
           trainnumber: selectedTrain.trainNumber,
-          from: fromStation.code,
-          to: toStation.code,
-          position: pos.toLowerCase()
+          position: pos.toLowerCase(),
+          isVerified
         })
       });
-      await refreshCrowdData(selectedTrain.trainNumber);
-      setBoardedPosition(pos);
-      setCurrentPage('results');
-    } catch (e) { console.error(e); }
+      const data = await res.json();
+      
+      if (isVerified) {
+        if (data.user) setUserStats(data.user);
+        setIsModalVisible(true);
+        loadQuiz(); // Trigger Trivia after success
+      } else {
+        setCurrentPage('results');
+      }
+    } catch (e) { alert("Train is not currently in 'Running' state."); }
     setLoading(false);
   };
 
-  const getRankedColor = (val, allLevels) => {
-    const sorted = [...allLevels].sort((a, b) => b.val - a.val);
-    if (val === sorted[0].val) return '#F44336'; // Red
-    if (val === sorted[1].val) return '#FFC107'; // Yellow
-    return '#4CAF50'; // Green
+  // 4. TRIVIA API LOGIC
+  const loadQuiz = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/quiz/get?deviceId=${deviceId}`);
+      const data = await res.json();
+      setActiveQuiz(data);
+      setQuizStatus(null);
+    } catch (e) { console.log("Quiz offline"); }
   };
 
-  // --- UI SCREENS ---
+  const handleQuizAnswer = async (ans) => {
+    const res = await fetch(`${API_BASE}/quiz/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId, selectedAnswer: ans })
+    });
+    const data = await res.json();
+    if (data.correct) {
+      setQuizStatus('correct');
+      setUserStats(prev => ({ ...prev, xp: prev.xp + 5 }));
+    } else {
+      setQuizStatus('wrong');
+    }
+  };
 
-  if (showSplash) {
-    return (
-      <div className="fixed inset-0 bg-[#86cefa] flex flex-col items-center justify-center animate-pulse z-[100]">
-        <h1 className="text-6xl font-[900] text-white tracking-tighter">CozyCoach</h1>
-        <p className="text-white mt-4 font-bold uppercase tracking-widest text-sm opacity-80">Live Train Density</p>
-      </div>
-    );
-  }
+  if (showSplash) return <div className="fixed inset-0 bg-[#86cefa] flex items-center justify-center text-white text-5xl font-black">CozyCoach</div>;
 
   return (
-    <div className="max-w-md mx-auto min-h-screen bg-[#f0f4f8] font-sans relative pb-10 shadow-2xl">
-      {loading && (
-        <div className="fixed inset-0 bg-white/60 backdrop-blur-sm z-[99] flex items-center justify-center">
-          <div className="w-12 h-12 border-4 border-[#86cefa] border-t-transparent rounded-full animate-spin"></div>
+    <div className="max-w-md mx-auto min-h-screen bg-[#f8fafc] pb-10 shadow-2xl font-sans overflow-x-hidden">
+      
+      {/* HEADER */}
+      <div className="p-6 bg-white/80 backdrop-blur-md flex justify-between items-center sticky top-0 z-50 border-b">
+        <h1 className="text-2xl font-black tracking-tighter text-slate-800">CozyCoach</h1>
+        <div className="flex gap-2 text-[10px] font-black uppercase">
+          <div className="bg-slate-100 px-3 py-1 rounded-full border flex items-center gap-1">
+             <span className="text-slate-400">Tickets</span>
+             <span className="text-slate-800">{userStats.tickets}</span>
+          </div>
+          <div className="bg-orange-50 text-orange-600 px-3 py-1 rounded-full border border-orange-100">🔥 {userStats.streak}</div>
         </div>
-      )}
+      </div>
 
-      {/* PAGE 1: SEARCH */}
+      {/* SEARCH PAGE */}
       {currentPage === 'search' && !selectedTrain && (
         <div className="p-6 space-y-6">
-          <h1 className="text-4xl font-[900] text-[#1c1c1c] mt-4">CozyCoach</h1>
-
-          <div className="bg-white rounded-[20px] p-5 shadow-xl relative">
+          {/* SEARCH BOX */}
+          <div className="bg-white rounded-[32px] p-6 shadow-2xl border border-white">
             <div className="space-y-4">
-              <div>
-                <p className="text-[11px] text-[#86cefa] font-black tracking-widest mb-1">FROM</p>
-                <div className="flex items-center border-b border-[#f0f4f8] pb-2">
-                  <span className="mr-3">📍</span>
-                  <input
-                    className="flex-1 font-semibold outline-none"
-                    placeholder="Source Station"
-                    value={fromStation ? fromStation.name : fromSearch}
-                    onChange={(e) => handleSuggest(e.target.value, 'from')}
-                  />
-                </div>
-              </div>
-
-              <button 
-                onClick={() => {
-                    const tempS = fromStation; setFromStation(toStation); setToStation(tempS);
-                    const tempT = fromSearch; setFromSearch(toSearch); setToSearch(tempT);
-                }}
-                className="absolute right-5 top-[40%] bg-[#86cefa] w-10 h-10 rounded-full flex items-center justify-center text-white shadow-lg active:scale-90 transition"
-              >
-                <ArrowRightLeft size={18} />
-              </button>
-
-              <div>
-                <p className="text-[11px] text-[#86cefa] font-black tracking-widest mb-1">TO</p>
-                <div className="flex items-center pb-2">
-                  <span className="mr-3">➡️</span>
-                  <input
-                    className="flex-1 font-semibold outline-none"
-                    placeholder="Destination"
-                    value={toStation ? toStation.name : toSearch}
-                    onChange={(e) => handleSuggest(e.target.value, 'to')}
-                  />
-                </div>
-              </div>
+               <div className="flex items-center gap-3 border-b pb-3">
+                  <MapPin size={20} className="text-[#86cefa]" />
+                  <input className="w-full font-bold outline-none" placeholder="From Station" value={fromStation?.name || fromSearch} onChange={e => handleSuggest(e.target.value, 'from')} />
+               </div>
+               <div className="flex items-center gap-3 pt-1">
+                  <div className="w-5 h-5 rounded-full border-2 border-[#86cefa] flex items-center justify-center text-[8px] font-black text-[#86cefa]">TO</div>
+                  <input className="w-full font-bold outline-none" placeholder="To Station" value={toStation?.name || toSearch} onChange={e => handleSuggest(e.target.value, 'to')} />
+               </div>
             </div>
+            {suggestions.length > 0 && (
+              <div className="mt-4 bg-slate-50 rounded-xl overflow-hidden border border-slate-100">
+                {suggestions.map(s => (
+                  <div key={s.code} onClick={() => { activeInput === 'from' ? setFromStation(s) : setToStation(s); setSuggestions([]); }} className="p-3 border-b last:border-0 font-bold text-xs text-slate-600 cursor-pointer">{s.name}</div>
+                ))}
+              </div>
+            )}
+            <button onClick={handleSearch} className="w-full bg-[#86cefa] text-white p-5 rounded-2xl font-black mt-6 shadow-lg active:scale-95 transition">Find Trains</button>
           </div>
 
-          {suggestions.length > 0 && (
-            <div className="bg-white rounded-2xl shadow-lg border overflow-hidden">
-              {suggestions.map(s => (
-                <div 
-                  key={s.code} 
-                  onClick={() => {
-                    if (activeInput === 'from') setFromStation(s); else setToStation(s);
-                    setSuggestions([]);
-                  }}
-                  className="p-4 border-b last:border-0 hover:bg-slate-50 cursor-pointer font-medium"
-                >
-                  {s.name} ({s.code})
-                </div>
-              ))}
-            </div>
-          )}
-
-          <button 
-            disabled={!fromStation || !toStation}
-            onClick={handleSearchTrains}
-            className="w-full bg-[#86cefa] p-5 rounded-2xl text-white font-black text-lg shadow-lg active:scale-[0.98] transition disabled:opacity-50"
-          >
-            Find Trains
-          </button>
-
+          {/* TRAIN CARDS WITH STATUS */}
           <div className="space-y-3">
             {trainResults.map(t => (
-              <div 
-                key={t.trainNumber} 
-                onClick={() => setSelectedTrain(t)}
-                className="bg-white p-5 rounded-2xl flex justify-between items-center shadow-md border border-white hover:border-[#86cefa] transition cursor-pointer group"
-              >
-                <div>
-                  <h3 className="font-bold text-lg">{t.trainName}</h3>
-                  <p className="text-slate-400 text-sm font-semibold">#{t.trainNumber} • Departs {t.departureTime}</p>
+              <div key={t.trainNumber} 
+                   onClick={() => t.status === 'running' ? setSelectedTrain(t) : null}
+                   className={`p-5 rounded-3xl border transition ${t.status === 'running' ? 'bg-white border-white shadow-sm' : 'bg-slate-100 opacity-60'}`}>
+                <div className="flex justify-between items-start">
+                  <div>
+                    <h4 className="font-black text-slate-800">{t.trainName}</h4>
+                    <p className="text-[10px] font-bold text-slate-400 mt-1">#{t.trainNumber} • Departs {t.departureTime}</p>
+                  </div>
+                  <div className={`text-[8px] font-black px-2 py-1 rounded uppercase ${t.status === 'running' ? 'bg-green-100 text-green-600' : 'bg-slate-200 text-slate-500'}`}>
+                    {t.status}
+                  </div>
                 </div>
-                <div className="text-2xl text-[#86cefa] group-hover:translate-x-1 transition-transform">›</div>
+                {t.delay > 0 && <p className="text-[10px] text-orange-500 font-black mt-2">⚠️ Delayed by {t.delay} mins</p>}
+              </div>
+            ))}
+          </div>
+
+          {/* REWARD CARD */}
+          <div className="bg-slate-900 rounded-[35px] p-8 text-white shadow-2xl relative overflow-hidden">
+             <div className="flex justify-between items-start mb-6">
+                <h3 className="font-black text-xl flex items-center gap-2"><Trophy size={20} className="text-yellow-400" /> Weekly Draw</h3>
+                <div className="bg-white/10 px-3 py-1 rounded-full text-[10px] font-black">Ends in {timeLeft}</div>
+             </div>
+             <div className="flex items-center gap-4 bg-white/5 p-5 rounded-[24px]">
+                <div className="w-12 h-12 bg-yellow-400 rounded-2xl flex items-center justify-center text-black font-black text-xl">{userStats.tickets}</div>
+                <p className="text-[10px] opacity-40 font-bold">Accumulated Tickets. <br/> 100 XP = 1 Ticket</p>
+             </div>
+          </div>
+        </div>
+      )}
+
+      {/* COACH SELECTOR (Running Trains Only) */}
+      {selectedTrain && currentPage === 'search' && (
+        <div className="p-8 text-center pt-20 animate-in zoom-in-95">
+          <h2 className="text-3xl font-black text-slate-800 mb-10 leading-tight">Where are you on <br/> the station?</h2>
+          <div className="space-y-4">
+            {['Front', 'Middle', 'Rear'].map(p => (
+              <button key={p} onClick={() => handleReport(p, false)} className="w-full bg-white p-7 rounded-[30px] shadow-xl font-black text-xl border-l-[12px] border-[#86cefa] active:scale-95 transition">
+                {p}
+              </button>
+            ))}
+          </div>
+          <button onClick={() => setSelectedTrain(null)} className="mt-10 text-slate-400 font-bold uppercase text-[10px]">Back to list</button>
+        </div>
+      )}
+
+      {/* RESULTS / BOARDING PAGE */}
+      {currentPage === 'results' && (
+        <div className="p-6 text-center pt-12">
+          <h2 className="text-3xl font-black text-slate-800 mb-8">Boarding Which Coach?</h2>
+          <div className="flex gap-4 overflow-x-auto pb-10 no-scrollbar px-2">
+            {['Front', 'Middle', 'Rear'].map(pos => (
+              <div key={pos} onClick={() => handleReport(pos, true)} className="min-w-[160px] h-[220px] bg-white rounded-[40px] border-[6px] border-[#86cefa] p-5 flex flex-col items-center shadow-2xl cursor-pointer active:scale-95 transition">
+                <div className="w-full h-3/4 bg-slate-50 rounded-[30px] flex items-center justify-center font-black text-4xl text-slate-200">{pos[0]}</div>
+                <span className="mt-5 font-black text-[10px] text-slate-400 uppercase tracking-widest">{pos} Coach</span>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {/* PAGE 2: POSITION SELECT */}
-      {selectedTrain && currentPage === 'search' && (
-        <div className="flex flex-col items-center justify-center p-8 space-y-6 pt-20 animate-in zoom-in duration-300">
-          <p className="text-[#86cefa] font-black tracking-[3px] text-xs">SELECT POSITION</p>
-          <h2 className="text-3xl font-[900] text-[#1c1c1c]">Where are you?</h2>
-          <p className="text-slate-400 text-center text-sm leading-relaxed">
-            Help others by reporting the crowd on <br/>
-            <span className="text-[#86cefa] font-bold">{selectedTrain.trainName}</span>
-          </p>
-
-          <div className="w-full space-y-4">
-            {[
-              { id: 'Front', icon: '🚂', sub: 'Engine Side' },
-              { id: 'Middle', icon: '🚃', sub: 'Center' },
-              { id: 'Rear', icon: '🏁', sub: 'Tail Side' }
-            ].map(p => (
-              <button 
-                key={p.id} 
-                onClick={() => handlePositionSelection(p.id)}
-                className="w-full bg-white p-6 rounded-[24px] shadow-md flex items-center gap-6 border-l-[6px] border-[#86cefa] active:scale-95 transition text-left"
-              >
-                <div className="w-14 h-14 bg-[#f0f8ff] rounded-full flex items-center justify-center text-2xl">{p.icon}</div>
-                <div>
-                  <p className="font-black text-xl text-[#1c1c1c]">{p.id}</p>
-                  <p className="text-xs text-slate-400 font-bold uppercase">{p.sub}</p>
-                </div>
-              </button>
-            ))}
-          </div>
-
-          <button onClick={() => setSelectedTrain(null)} className="text-slate-400 font-black text-sm uppercase mt-4">Back to Search</button>
-        </div>
-      )}
-
-      {/* PAGE 3: RESULTS */}
-      {currentPage === 'results' && crowdData && (
-        <div className="flex flex-col items-center p-6 pt-10 animate-in slide-in-from-right duration-500">
-          <p className="text-[#86cefa] font-black tracking-[3px] text-xs">LIVE STATUS</p>
-          <h2 className="text-3xl font-[900] text-[#1c1c1c] mb-6">Coach Density</h2>
-
-          <div className="bg-[#eef2f7] py-3 px-6 rounded-full border border-[#d1dae3] flex items-center gap-3 mb-10">
-            <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-            <p className="text-sm font-medium text-slate-600">
-              Last Spotted: <span className="font-black text-slate-900">{crowdData.currentStation}</span>
-              <span className="text-[#86cefa] ml-2"> • {getTimeAgo(crowdData.updatedAt)}</span>
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 overflow-x-auto w-full py-10 px-4 scrollbar-hide">
-            {crowdData.levels.map((item, index) => {
-              const color = getRankedColor(item.val, crowdData.levels);
-              return (
-                <React.Fragment key={item.pos}>
-                  <div 
-                    onClick={() => { setBoardedPosition(item.pos); setIsModalVisible(true); }}
-                    style={{ borderColor: color }}
-                    className="min-w-[120px] h-[170px] bg-white rounded-2xl border-[4px] p-3 flex flex-col items-center shadow-lg cursor-pointer active:scale-90 transition"
-                  >
-                    <div 
-                      style={{ backgroundColor: color }}
-                      className="w-full h-[60%] rounded-lg flex items-center justify-center shadow-inner"
-                    >
-                      <span className="text-white font-[900] text-2xl">{Math.round(item.val * 100)}%</span>
-                    </div>
-                    <p className="mt-4 font-black text-[12px] text-slate-600 tracking-widest">{item.pos.toUpperCase()}</p>
-                    <div className="flex justify-between w-full mt-4 px-2">
-                        <div className="w-3 h-3 bg-slate-800 rounded-full" />
-                        <div className="w-3 h-3 bg-slate-800 rounded-full" />
-                    </div>
-                  </div>
-                  {index < 2 && <div className="min-w-[15px] h-[6px] bg-slate-300 rounded-full" />}
-                </React.Fragment>
-              );
-            })}
-          </div>
-
-          <button 
-            onClick={() => { setCurrentPage('search'); setSelectedTrain(null); setCrowdData(null); }}
-            className="w-full bg-[#1c1c1c] p-5 rounded-[20px] text-white font-black mt-10 shadow-xl active:scale-95 transition"
-          >
-            FINISH TRIP
-          </button>
-        </div>
-      )}
-
-      {/* XP MODAL */}
+      {/* SUCCESS MODAL + TRIVIA */}
       {isModalVisible && (
-        <div className="fixed inset-0 bg-black/50 z-[200] flex items-center justify-center p-6 animate-in fade-in duration-300">
-          <div className="bg-white w-full rounded-[35px] p-10 flex flex-col items-center text-center animate-in zoom-in duration-300 shadow-2xl">
-            <h2 className="text-3xl font-black">SUCCESS!</h2>
-            <p className="text-slate-500 font-medium mt-2">Shared status from {boardedPosition}</p>
-            <p className="text-6xl font-[900] text-[#ffc107] my-6">10 XP ⭐</p>
-            <button 
-              onClick={() => setIsModalVisible(false)}
-              className="w-full bg-[#86cefa] p-5 rounded-2xl text-white font-black shadow-lg active:scale-95 transition"
-            >
-              AWESOME
-            </button>
+        <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-6 backdrop-blur-sm">
+          <div className="bg-white w-full rounded-[48px] p-8 text-center shadow-2xl animate-in zoom-in duration-300">
+            <CheckCircle2 size={50} className="text-green-500 mx-auto mb-4" />
+            <h2 className="text-2xl font-black text-slate-800">+10 XP EARNED</h2>
+            
+            {/* TRIVIA CARD */}
+            {activeQuiz && (
+              <div className="mt-6 bg-slate-50 p-6 rounded-[32px] text-left border border-slate-100">
+                <p className="text-[8px] font-black text-[#86cefa] uppercase mb-1">{activeQuiz.category}</p>
+                <h4 className="font-bold text-sm text-slate-800 mb-4" dangerouslySetInnerHTML={{ __html: activeQuiz.question }} />
+                {!quizStatus ? (
+                  <div className="grid grid-cols-1 gap-2">
+                    {activeQuiz.options.map((opt, i) => (
+                      <button key={i} onClick={() => handleQuizAnswer(opt)} className="p-3 bg-white border rounded-xl text-[10px] font-bold text-slate-600 hover:border-[#86cefa] transition text-left" dangerouslySetInnerHTML={{ __html: opt }} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className={`p-3 rounded-xl font-black text-xs text-center ${quizStatus === 'correct' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
+                    {quizStatus === 'correct' ? "CORRECT! +5 XP" : "WRONG ANSWER!"}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button onClick={() => { setIsModalVisible(false); setCurrentPage('search'); setSelectedTrain(null); }} className="w-full bg-[#86cefa] p-5 rounded-2xl text-white font-black text-lg mt-8 shadow-lg active:scale-95 transition">Done</button>
           </div>
         </div>
       )}
+
+      {loading && <div className="fixed inset-0 bg-white/40 z-[300] flex items-center justify-center"><div className="w-10 h-10 border-4 border-[#86cefa] border-t-transparent rounded-full animate-spin"></div></div>}
     </div>
   );
 }
