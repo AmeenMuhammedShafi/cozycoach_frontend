@@ -193,9 +193,21 @@ export default function App() {
           {/* TRAIN CARDS WITH STATUS */}
           <div className="space-y-3">
             {trainResults.map(t => (
-              <div key={t.trainNumber} 
-                   onClick={() => t.status === 'running' ? setSelectedTrain(t) : null}
-                   className={`p-5 rounded-3xl border transition ${t.status === 'running' ? 'bg-white border-white shadow-sm' : 'bg-slate-100 opacity-60'}`}>
+              <div 
+  key={t.trainNumber} 
+  onClick={() => {
+    if (t.status !== 'scheduled' && t.status !== 'completed') {
+      setSelectedTrain(t);
+    } else {
+      alert("This train is not currently active.");
+    }
+  }}
+  className={`p-5 rounded-3xl border transition cursor-pointer ${
+    (t.status !== 'scheduled' && t.status !== 'completed') 
+      ? 'bg-white border-white shadow-sm' 
+      : 'bg-slate-100 opacity-60'
+  }`}
+>
                 <div className="flex justify-between items-start">
                   <div>
                     <h4 className="font-black text-slate-800">{t.trainName}</h4>
